@@ -1,97 +1,67 @@
-# huraq
+# zuqiz
 
-Use huraq when you want rrule report on calendar files to fail loudly in CI instead of quietly in production.
+Makefile diagnostic tool: zuqiz reads your build rules and explains why a target rebuilds every time, or never.
 
-Rrule report checks for calendar files (typescript, single file, no dependencies)
+## Familiar complaints
 
+Make compares timestamps between a target and its prerequisites. When the rule never creates a file with the target's name, it runs on each invocation. When a header is missing from the prerequisite list, an edit changes nothing and you debug a binary built from old code.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about rrule report
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/tahuq/huraq/releases) and [wiki](https://github.com/tahuq/huraq/wiki)
-
-## The problem
-
-Edge cases drive this project. Example one: VTIMEZONE blocks can disagree with the current IANA rules. Example two: recurrence rules with time zones expand differently across DST changes.
-
-## Quick start
+## Using it
 
 ```sh
-npx huraq sample.ical
+zuqiz
 ```
 
-From code:
-
-```ts
-import { run } from "./index";
-
-process.exitCode = run(["--stop", "sample.ical"]);
+```
+Makefile:8    'build' creates bin/app, not a file called build
+Makefile:14   main.o does not list config.h, which main.c includes
+Makefile:21   'clean' is not declared .PHONY
+Makefile:26   recipe line starts with spaces, not a tab
+Makefile:31   $(shell date) makes VERSION differ every run
 ```
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+`zuqiz why bin/app` goes further and prints the chain of prerequisites that would trigger a rebuild right now, with the newer file at the end of it.
 
-## Checks
+## Parallel safety
 
-- Exceptions to a recurrence are stored as separate RECURRENCE-ID events.
-- UID collisions make clients merge unrelated events.
-- All-day events use DATE values, not midnight date-times.
+Running `make -j8` exposes ordering that happened to work in series. zuqiz looks for two rules that write the same output, recipes that read a file no prerequisite produces and directories created by a sibling instead of an order only dependency. The fix for the last is a pipe in the rule:
 
-## Setup
-
-```sh
-npm install github:tahuq/huraq
+```make
+obj/%.o: src/%.c | obj
+	$(CC) -c $< -o $@
 ```
 
-Zero dependencies; requires Node 20 or newer.
+## Header dependencies
 
-## Command-line options
+Instead of listing headers by hand, ask the compiler:
 
-| Option | Effect |
-|---|---|
-| `--first N` | check only the first N events |
-| `--stop` | halt after the first failing check |
-| `--no-output` | only the exit status matters |
-| `--from-stdin` | take input on standard input |
-
-## Not supported
-
-No automatic repair of broken events; they are listed instead.
-
-## Reporting issues
-
-Please paste the exact input; most bugs are edge cases.
-
-## Reference
-
-VTIMEZONE blocks can disagree with the current IANA rules. Recurrence rules with time zones expand differently across DST changes. Exceptions to a recurrence are stored as separate RECURRENCE-ID events. UID collisions make clients merge unrelated events. All-day events use DATE values, not midnight date-times. Lines longer than 75 octets must be folded.
-
-## Example run
-
-```
-[OK] huraq event=1 VTIMEZONE blocks can disagree with the current IANA rules
-[OK] huraq event=2 recurrence rules with time zones expand differently across D
-[WARN] huraq event=3 exceptions to a recurrence are stored as separate RECURRENCE
-[OK] huraq event=4 UID collisions make clients merge unrelated events
-[FIXABLE] huraq event=5 all-day events use DATE values, not midnight date-times
-[OK] huraq event=6 lines longer than 75 octets must be folded
+```make
+CFLAGS += -MMD -MP
+-include $(OBJS:.o=.d)
 ```
 
-## How it is tested
+zuqiz recognises this pattern and stops reporting missing headers for objects covered by it.
 
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
+## Install
 
-## Principles
+A short Perl script with core modules only. Copy it anywhere on your path.
 
-Unclear input is flagged rather than interpreted. Stable ordering of results. Everything is a command-line option.
+## Arguments
 
-## Releases
+`-f other.mk` picks a file, `--gnu` or `--bsd` selects the dialect, `--include` follows included fragments, and `--quiet` prints counts alone. It asks `make -pn` for the expanded database, so recipes are not executed. Be aware that `$(shell ...)` calls inside the file still run while Make reads it, so do not point the tool at a Makefile you do not trust.
 
-- 0.1.0 published as a GitHub release.
+## Exit status
 
-## Scope
+0 nothing to report, 1 warnings, 2 the Makefile does not parse.
 
-huraq only handles rrule report for calendar files. Anything outside that, such as converting formats or fixing unrelated problems, is left to other tools so the output stays small and predictable.
+## Limits
+
+Rules generated with `eval` are analysed after expansion, which means line numbers may refer to the generating line. Recipes that call scripts are a closed box; the tool cannot know which files a script reads or writes. Declaring those in the rule yourself is good practice whether or not anything checks it.
+
+## A tidy starting point
+
+`zuqiz skeleton` prints a small Makefile with phony declarations, automatic header dependencies, an output directory created correctly and a `help` target built from comments. It is meant to be read and trimmed. Projects that grow past a few hundred lines of rules often benefit from a build system that tracks dependencies itself, and the tool says nothing to discourage you from switching.
+
+When a report seems wrong, run `make -d` on the single target and compare. Its output is verbose, but it is the ground truth for what Make decided and why, and a disagreement with zuqiz is a bug in the latter.
+
+Keep the tool's notes beside the rules while you work through them.
